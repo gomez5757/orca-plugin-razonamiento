@@ -1,0 +1,65 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "razonamiento",
+  "publisher": "gomez5757",
+  "name": "Reasoning Live",
+  "version": "1.0.0",
+  "description": "Shows live agent reasoning, session context, weekly usage pace, and quick compact action in Orca's right sidebar.",
+  "license": "MIT",
+  "repository": "https://github.com/gomez5757/orca-plugin-razonamiento",
+  "engines": {
+    "orca": ">=1.4.300"
+  },
+  "pluginApi": 1,
+  "main": "main.mjs",
+  "contributes": {
+    "panels": [
+      {
+        "id": "razonamiento",
+        "title": "Reasoning",
+        "icon": "lightbulb",
+        "entry": "panel.html"
+      }
+    ],
+    "commands": [
+      {
+        "id": "compact",
+        "title": "Reasoning: Compact active chat"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "usage",
+        "text": "Usage",
+        "icon": "gauge",
+        "tooltip": "Weekly usage pace and context for the active agent chat"
+      },
+      {
+        "id": "compact",
+        "text": "Compact",
+        "icon": "collapse",
+        "tooltip": "Compact the active agent chat",
+        "command": "compact"
+      }
+    ],
+    "settings": [
+      {
+        "key": "externalModDir",
+        "title": "Optional external terminal mod directory",
+        "description": "Optional path to JSON session files emitted by an external Claude Code terminal mod. Leave empty to silently check ~/.claude/razonamiento-orca if present. Not required for native Orca sessions.",
+        "type": "string",
+        "default": ""
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ]
+}
