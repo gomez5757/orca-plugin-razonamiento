@@ -2,6 +2,10 @@
 
 An Orca plugin that displays live agent reasoning, user prompts, tool actions, session context usage, weekly usage pace, and quick **Clear** / **Compact** actions in Orca's right sidebar and status bar.
 
+## Preview
+
+![Reasoning Live preview](assets/preview.png)
+
 ## Features
 
 - **Works out of the box with native Orca sessions:** Reads directly from Orca's local runtime RPC (`RuntimeClient`) — no external mod or extra setup required.
