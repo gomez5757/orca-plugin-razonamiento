@@ -163,8 +163,9 @@
       }
       footer {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
-        gap: 8px;
+        gap: 6px 8px;
         margin: 0 10px 10px;
         padding: 6px 10px;
         border: 1px solid #252525;
@@ -175,38 +176,29 @@
         display: flex;
         align-items: center;
         gap: 6px;
-        flex: 1;
+        flex: 1 1 170px;
         min-width: 0;
       }
       #use {
         flex: 1;
         min-width: 0;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
+        white-space: normal;
+        overflow-wrap: anywhere;
       }
       #use .full {
         font-weight: 600;
         color: var(--orca-destructive, #e5484d);
       }
-      .actions {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        flex-shrink: 0;
-      }
-      .actions button {
-        padding: 3px 10px;
-        border: 1px solid var(--orca-border, #555);
-        border-radius: 6px;
-        background: var(--orca-secondary, #2a2a2a);
-        color: inherit;
-        font: inherit;
-        cursor: pointer;
-      }
-      .actions button:disabled {
-        opacity: 0.55;
-        cursor: default;
+      @media (max-width: 380px) {
+        footer {
+          flex-direction: column;
+          align-items: stretch;
+          gap: 6px;
+        }
+        #use-wrap {
+          flex: 0 0 auto;
+          width: 100%;
+        }
       }
     </style>
   </head>
@@ -225,10 +217,6 @@
         <span id="agent-logo" class="agent-ico" style="display: none"></span>
         <span id="use">No usage data yet</span>
       </div>
-      <div class="actions">
-        <button id="clear" type="button" disabled title="Run /clear">Clear</button>
-        <button id="compact" type="button" disabled title="Run /compact">Compact</button>
-      </div>
     </footer>
     <script>
       'use strict'
@@ -240,8 +228,6 @@
       var pickIcoEl = document.getElementById('pick-ico')
       var pickTextEl = document.getElementById('pick-text')
       var pickMenuEl = document.getElementById('pick-menu')
-      var clearEl = document.getElementById('clear')
-      var compactEl = document.getElementById('compact')
 
       var state = {
         sid: null,
@@ -250,14 +236,29 @@
         rev: 0,
         emptyMsg: '',
         sessionsKey: '',
-        canCompact: false,
-        canClear: false,
+        locale: '',
+      }
+      var i18n = {
+        usagePct: 'Usage {pct}%',
+        noUsageDataYet: 'No usage data yet',
+        emptyDefault: 'No reasoning yet.',
+        chooseChat: 'No active chat — choose...',
+        thinking: 'thinking...',
+        refreshError: 'Unable to refresh panel. Retrying...',
       }
       var nodes = new Map()
       var follow = true
       var lastSelectSig = ''
       var menuOpen = false
       var currentSessions = []
+
+      function t(key, params) {
+        var tpl = i18n[key] || key
+        if (!params) return tpl
+        return String(tpl).replace(/\{(\w+)\}/g, function (_, name) {
+          return params[name] !== undefined && params[name] !== null ? String(params[name]) : ''
+        })
+      }
 
       // Official Orca provider icons.
       var AGENT_LABELS = {
@@ -360,7 +361,7 @@
         listEl.textContent = ''
         var d = document.createElement('div')
         d.className = 'empty'
-        d.textContent = msg || 'No reasoning yet.'
+        d.textContent = msg || t('emptyDefault')
         listEl.appendChild(d)
       }
 
@@ -380,17 +381,17 @@
           el.firstChild.textContent = b.text.length > 400 ? b.text.slice(0, 400) + '...' : b.text
         } else {
           el.className = 'thought'
-          el.innerHTML = (b.isDone ? '' : '<b class="live">thinking...</b>') + rich(b.text)
+          el.innerHTML = (b.isDone ? '' : '<b class="live">' + esc(t('thinking')) + '</b>') + rich(b.text)
         }
       }
 
       function banner(usage, agent) {
         renderAgentIcon(agentLogoEl, agent)
-        var head = usage.ends || (usage.week !== undefined ? 'Usage ' + usage.week + '%' : '')
+        var head = usage.ends || (usage.week !== undefined ? t('usagePct', { pct: usage.week }) : '')
         var used = usage.tokens !== undefined ? Math.round(usage.tokens / 1000) + 'k' : ''
         useEl.textContent = ''
         if (!head && !used) {
-          useEl.textContent = 'No usage data yet'
+          useEl.textContent = t('noUsageDataYet')
           return
         }
         useEl.append(head + (head && used ? ' · ' : ''))
@@ -443,7 +444,7 @@
           pickTextEl.textContent = active.label
         } else {
           renderAgentIcon(pickIcoEl, '')
-          pickTextEl.textContent = 'No active chat — choose...'
+          pickTextEl.textContent = t('chooseChat')
         }
 
         pickMenuEl.textContent = ''
@@ -486,6 +487,19 @@
       })
 
       function apply(r) {
+        var localeChanged = false
+        if (r.locale && r.locale !== state.locale) {
+          state.locale = r.locale
+          document.documentElement.lang = r.locale
+          localeChanged = true
+        }
+        if (r.i18n) {
+          i18n = r.i18n
+          localeChanged = true
+        }
+        if (localeChanged) {
+          lastSelectSig = ''
+        }
         var reset = r.isFull || r.sid !== state.sid || (r.epoch || 0) !== state.epoch
         if (reset) {
           listEl.textContent = ''
@@ -496,6 +510,8 @@
           listEl.textContent = ''
         } else if (!r.sid && !r.blocks.length) {
           showEmpty(r.emptyMsg)
+        } else if (localeChanged && !nodes.size) {
+          showEmpty(r.emptyMsg)
         }
         r.blocks.forEach(draw)
         state.sid = r.sid
@@ -505,14 +521,6 @@
         state.emptyMsg = r.emptyMsg || ''
         banner(r.usage || {}, state.agent)
         chats(r.sessions || [], r.sid)
-        state.canCompact = r.canCompact === true
-        state.canClear = r.canClear === true
-        if (compactEl.textContent === 'Compact') {
-          compactEl.disabled = !r.sid || !state.canCompact
-        }
-        if (clearEl.textContent === 'Clear') {
-          clearEl.disabled = !r.sid || !state.canClear
-        }
         if (follow) listEl.scrollTop = listEl.scrollHeight
       }
 
@@ -525,91 +533,30 @@
               agent: state.agent,
               epoch: state.epoch,
               rev: state.rev,
-              canCompact: state.canCompact,
-              canClear: state.canClear,
               emptyMsg: state.emptyMsg,
               sessionsKey: state.sessionsKey,
+              locale: state.locale,
             },
             { timeoutMs: 30000 },
           )
           apply(r)
           setTimeout(loop, 60)
         } catch (err) {
-          // A failed request or render must never leave the previous chat actionable.
+          // A failed request or render must never leave stale chat content on screen.
           state.sid = null
           state.agent = ''
           state.epoch = 0
           state.rev = 0
-          state.canClear = state.canCompact = false
-          clearEl.disabled = compactEl.disabled = true
           nodes.clear()
           chats([], null)
           banner({}, '')
-          state.emptyMsg = 'Unable to refresh panel. Retrying...'
+          state.emptyMsg = t('refreshError')
           showEmpty(state.emptyMsg)
           console.warn('Reasoning', err && (err.code || err.message))
           setTimeout(loop, 1500)
         }
       }
       loop()
-
-      clearEl.addEventListener('click', function () {
-        if (!state.sid || clearEl.disabled) return
-        clearEl.disabled = true
-        clearEl.textContent = 'Clearing...'
-        clearEl.title = ''
-        orca.plugin.request('clear', { sid: state.sid }, { timeoutMs: 45000 }).then(
-          function (res) {
-            if (res && res.isAsked) {
-              clearEl.textContent = 'Done'
-              setTimeout(resetClear, 2000)
-            } else {
-              clearEl.textContent = 'Unavailable'
-              clearEl.title = (res && res.error) || 'Could not run /clear in this chat.'
-              setTimeout(resetClear, 4000)
-            }
-          },
-          function (err) {
-            clearEl.textContent = 'Error'
-            clearEl.title = (err && err.message) || 'Error running /clear.'
-            setTimeout(resetClear, 4000)
-          },
-        )
-        function resetClear() {
-          clearEl.textContent = 'Clear'
-          clearEl.title = 'Run /clear'
-          clearEl.disabled = !state.sid || !state.canClear
-        }
-      })
-
-      compactEl.addEventListener('click', function () {
-        if (!state.sid || compactEl.disabled) return
-        compactEl.disabled = true
-        compactEl.textContent = 'Compacting...'
-        compactEl.title = ''
-        orca.plugin.request('compact', { sid: state.sid }, { timeoutMs: 45000 }).then(
-          function (res) {
-            if (res && res.isAsked) {
-              compactEl.textContent = res.queued ? 'Queued...' : 'Compacting...'
-              setTimeout(resetCompact, res.queued ? 3000 : 5000)
-            } else {
-              compactEl.textContent = 'Unavailable'
-              compactEl.title = (res && res.error) || 'Could not compact this chat.'
-              setTimeout(resetCompact, 4000)
-            }
-          },
-          function (err) {
-            compactEl.textContent = 'Error'
-            compactEl.title = (err && err.message) || 'Error compacting chat.'
-            setTimeout(resetCompact, 4000)
-          },
-        )
-        function resetCompact() {
-          compactEl.textContent = 'Compact'
-          compactEl.title = 'Run /compact'
-          compactEl.disabled = !state.sid || !state.canCompact
-        }
-      })
     </script>
   </body>
 </html>

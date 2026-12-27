@@ -1,6 +1,8 @@
 # Reasoning Live (`razonamiento`)
 
-An Orca plugin that displays live agent reasoning, user prompts, tool actions, session context usage, weekly usage pace, and quick **Clear** / **Compact** actions in Orca's right sidebar and status bar.
+[English](README.md) · [简体中文](README.zh-CN.md)
+
+A read-only Orca plugin that displays live agent reasoning, user prompts, tool actions, session context usage, and weekly usage pace in Orca's right sidebar and status bar.
 
 ## Preview
 
@@ -8,23 +10,29 @@ An Orca plugin that displays live agent reasoning, user prompts, tool actions, s
 
 ## Features
 
-- **Works out of the box with native Orca sessions:** Reads directly from Orca's local runtime RPC (`RuntimeClient`) — no external mod or extra setup required.
+- **Read-only by design (v1.1.0):** Never modifies, clears, or compacts agent chats, and never writes or deletes files on disk.
+- **Works out of the box with native Orca sessions:** Reads live session data from Orca's local runtime RPC (read-only) — no external mod or extra setup required.
 - **Follows the active tab automatically:** Tracks the focused workspace and tab across Claude, Antigravity, Codex, Gemini, OpenCode, Cursor, Copilot, and more, with a quick dropdown to peek at other chats in the same workspace.
-- **Context & weekly usage pace:** Shows live token usage (highlighted in red at 200k+ tokens as a compaction reminder) and projects weekly rate-limit pacing directly in the panel footer and Orca status bar.
-- **Quick actions:** Run `/clear` or `/compact` on supported native chats right from the panel footer, or trigger compaction from the command palette (`Reasoning: Compact active chat`) and status bar.
+- **Context & weekly usage pace:** Shows live token usage (highlighted in red at 200k+ tokens as a reminder to compact manually) and projects weekly rate-limit pacing directly in the panel footer and Orca status bar.
 - **Private by default:** Displays reasoning blocks directly in their original text without sending anything to external translation services.
 - **Cross-platform:** Works on Windows, macOS, and Linux.
+- **9 languages:** Auto-detects locale (or pick manually in `language`): `en`, `zh-CN`, `es`, `ja`, `ko`, `pt-BR`, `de`, `fr`, `ru`.
+
+## Changes in 1.1.0
+
+- Removed mutating chat actions (`/clear` and `/compact`), footer buttons, status bar compact button, and the compact command so the plugin is strictly read-only.
+- Disabled external terminal mod integration by default (`externalModDir` empty means disabled; no default directory under `~/.claude` is accessed).
+- Removed all filesystem writes and deletions (no `.compact` signal files and no startup file pruning).
 
 ## How it works
 
-This plugin runs with the `trusted-worker` profile and connects to Orca's local `RuntimeClient` RPC interface to read:
+This plugin runs with the `trusted-worker` profile and uses Orca's local runtime RPC interface strictly for **read-only** queries (because Orca's public plugin Host API does not currently expose live reasoning blocks, active tab state, or weekly rate-limit pacing):
 
 - Window/tab state (`window.list`, `session.tabs.listAll`)
-- Native session histories (`agentSession.history`), automatically skipping subagent items and tracking context clears and compactions
-- Supported conversation commands (`agentSession.options`) and account rate limits (`agentSession.accountUsage`)
-- Conversation command execution (`agentSession.conversationCommand`) for `/clear` and `/compact`
+- Native session histories (`agentSession.history`), automatically skipping subagent items and displaying context-cleared and compaction history markers
+- Account rate limits (`agentSession.accountUsage`)
 
-Paths are resolved per operating system:
+No mutating RPCs are called. Paths are resolved per operating system:
 
 | Platform | Orca data directory |
 | :--- | :--- |
@@ -55,11 +63,12 @@ orca plugin install ./razonamiento --approve
 
 | Key | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `externalModDir` | `string` | `""` | Optional directory containing JSON session files from an external Claude Code terminal mod. Leave empty to silently check `~/.claude/razonamiento-orca` if it exists. If the directory does not exist, it is ignored with no errors or log noise. |
+| `language` | `string` | `"auto"` | Display language: `auto` (system locale, fallback `en`), `en`, `zh-CN`, `es`, `ja`, `ko`, `pt-BR`, `de`, `fr`, or `ru`. |
+| `externalModDir` | `string` | `""` | Optional read-only directory containing JSON session files from an external Claude Code terminal mod. Leave empty to disable external mod integration completely (default). No files are ever written or deleted. |
 
 ## Optional external terminal mod format
 
-You do **not** need any external mod for native Orca chats. If you also run Claude Code in standalone terminal tabs and want this panel to display them, point `externalModDir` (or `~/.claude/razonamiento-orca`) to a folder containing one `<uuid>.json` file per session:
+External mod integration is **opt-in and disabled by default**. You do **not** need any external mod for native Orca chats. If you run Claude Code in standalone terminal tabs and want this panel to display them, explicitly set `externalModDir` to a folder containing one `<uuid>.json` file per session:
 
 ```json
 {
@@ -79,23 +88,24 @@ You do **not** need any external mod for native Orca chats. If you also run Clau
 }
 ```
 
-To trigger compaction from the panel on an external terminal session, the plugin creates an empty `<uuid>.json.compact` signal file in that directory. Stale `.json` and `.compact` files older than 3 days are pruned on plugin startup.
+When configured, the plugin only reads `.json` files from that folder. It never creates, modifies, or deletes any files.
 
 ## Permissions & Capabilities
 
 - `workspace:read` — read focused workspace metadata and subscribe to workspace changes.
-- `settings:own` — read plugin settings (`externalModDir`).
-- Execution profile: `trusted-worker` — required to connect to Orca's local `RuntimeClient` RPC interface and optionally read session files from `externalModDir`.
+- `settings:own` — read plugin settings (`language`, `externalModDir`).
+- Execution profile: `trusted-worker` — required for read-only access to Orca's local runtime RPC interface and optional read-only loading from an explicitly configured `externalModDir`.
 
 ---
 
 ## Resumen en español
 
-Plugin para Orca que muestra en directo el razonamiento del agente, los mensajes, las acciones, el contexto usado, el ritmo semanal de uso y botones rápidos de **Clear** y **Compact** en la barra lateral derecha y en la barra de estado.
+Plugin de solo lectura para Orca que muestra en directo el razonamiento del agente, los mensajes, las acciones, el contexto usado y el ritmo semanal de uso en la barra lateral derecha y en la barra de estado.
 
+- En 1.1.0 es estrictamente de solo lectura: no modifica, limpia ni compacta chats, ni escribe o borra archivos en disco.
 - Funciona directamente con las sesiones nativas de Orca sin necesidad de instalar ningún mod externo.
-- Multiplataforma (Windows, macOS y Linux) y sin traducción automática externa.
-- La opción `externalModDir` es totalmente opcional: si está vacía comprueba en silencio `~/.claude/razonamiento-orca`, y si la carpeta no existe no genera errores ni ruido en logs.
+- Multiplataforma (Windows, macOS y Linux), 9 idiomas y sin traducción automática externa.
+- La opción `externalModDir` es opcional y está **desactivada por defecto**: si está vacía no lee nada fuera de Orca ni accede a `~/.claude`.
 
 ## License
 

@@ -1,17 +1,17 @@
 // Tracks the active tab of the focused Orca workspace (Claude, Antigravity, Codex, etc.).
-// Optionally reads an external Claude Code terminal mod directory if configured or present.
-import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+// Read-only: optionally reads an external Claude Code terminal mod directory only if explicitly configured.
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
+import { createTranslator } from './i18n.mjs'
 
 const require = createRequire(import.meta.url)
 
-const DEFAULT_MOD_DIR = join(homedir(), '.claude', 'razonamiento-orca')
 const DAY = 24 * 60 * 60 * 1000
 const WEEK = 7 * DAY
-const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+let i18n = createTranslator('auto')
+const t = (key, params) => i18n.t(key, params)
 const norm = (p) => String(p ?? '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
 
 function resolveOrcaDataDir() {
@@ -53,15 +53,13 @@ function runtimeClientCandidates() {
 
 function resolveModDir(configured) {
   const raw = typeof configured === 'string' ? configured.trim() : ''
-  if (raw) {
-    if (raw === '~') return homedir()
-    if (raw.startsWith('~/') || raw.startsWith('~\\')) return join(homedir(), raw.slice(2))
-    return raw
-  }
-  return DEFAULT_MOD_DIR
+  if (!raw) return ''
+  if (raw === '~') return homedir()
+  if (raw.startsWith('~/') || raw.startsWith('~\\')) return join(homedir(), raw.slice(2))
+  return raw
 }
 
-let modDir = DEFAULT_MOD_DIR
+let modDir = ''
 
 function modDirAvailable() {
   return Boolean(modDir) && existsSync(modDir)
@@ -69,7 +67,18 @@ function modDirAvailable() {
 
 function stamp(ms) {
   const d = new Date(ms)
-  return `${DAYS[d.getDay()]} ${d.getDate()}, ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  const days = i18n.messages.days
+  return `${days[d.getDay()]} ${d.getDate()}, ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
+function formatCompactionText(compaction) {
+  if (compaction?.before && compaction?.after) {
+    return t('contextCompactedRange', { before: compaction.before, after: compaction.after })
+  }
+  if (compaction?.after) {
+    return t('contextCompactedAfter', { after: compaction.after })
+  }
+  return t('contextCompacted')
 }
 
 function projectWeekly(weekly, at) {
@@ -85,9 +94,9 @@ function projectWeekly(weekly, at) {
     out.week = Math.round((pct * winMs) / elapsed)
   }
   if (pct >= 100) {
-    out.ends = `Usage limit until ${stamp(reset)}`
+    out.ends = t('usageLimitUntil', { when: stamp(reset) })
   } else if (out.week !== undefined && out.week > 100 && pct > 0) {
-    out.ends = `Limit ${stamp(at + ((100 - pct) * elapsed) / pct)}`
+    out.ends = t('limitAt', { when: stamp(at + ((100 - pct) * elapsed) / pct) })
   }
   return out
 }
@@ -176,21 +185,6 @@ async function rpcCall(method, params = {}, options) {
   }
 }
 
-function canonicalize(value) {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value ?? null)
-  if (Array.isArray(value)) return `[${value.map(canonicalize).join(',')}]`
-  const entries = Object.entries(value)
-    .filter(([, entry]) => entry !== undefined)
-    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-  return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${canonicalize(entry)}`).join(',')}}`
-}
-
-function conversationCommandFingerprint(sessionId, fields) {
-  return createHash('sha256')
-    .update(canonicalize({ method: 'agentSession.conversationCommand', sessionId, fields }))
-    .digest('hex')
-}
-
 // orcaSessionId -> { id, title, agent, worktree, cwd, at, working, usage, rev, epoch, clearKey, clearedAt, claudeSid, seen, fetchedAt, usageAt, blocks, isOrcaChat: true }
 const chats = new Map()
 
@@ -213,10 +207,6 @@ function upsertChatFromTab(tab, worktree, cwd) {
       clearKey: '',
       clearedAt: 0,
       claudeSid: null,
-      fence: null,
-      supportsCompact: null,
-      supportsClear: null,
-      optionsAt: 0,
       seen: -1,
       fetchedAt: 0,
       usageAt: 0,
@@ -228,9 +218,6 @@ function upsertChatFromTab(tab, worktree, cwd) {
   const nextAgent = tab.agent || s.agent || ''
   if (nextAgent !== s.agent) {
     s.agent = nextAgent
-    s.supportsCompact = null
-    s.supportsClear = null
-    s.optionsAt = 0
   }
   s.title = tab.title || s.title || 'Chat'
   s.worktree = worktree
@@ -348,9 +335,8 @@ async function refreshChat(s) {
     }
     if (items.length) s.lastSeq = items[items.length - 1].sequence
     s.working = !!page?.working || s.working
-    if (page?.fence !== undefined) s.fence = page.fence
 
-    if (s.agent === 'claude') {
+    if (s.agent === 'claude' && modDirAvailable()) {
       const claudeSid = extractClaudeSid(items)
       if (claudeSid) s.claudeSid = claudeSid
     }
@@ -395,13 +381,11 @@ async function refreshChat(s) {
         block = { text: actionOf(body), isAction: true, isDone: true }
       } else if (isCompactionItem(item)) {
         const c = body.compaction
-        const detail =
-          c?.tokensBefore && c?.tokensAfter
-            ? ` (${Math.round(c.tokensBefore / 1000)}k → ${Math.round(c.tokensAfter / 1000)}k)`
-            : c?.tokensAfter
-              ? ` (${Math.round(c.tokensAfter / 1000)}k)`
-              : ''
-        block = { text: `Context compacted${detail}`, isAction: true, isDone: true }
+        const compaction = {
+          before: c?.tokensBefore ? Math.round(c.tokensBefore / 1000) : null,
+          after: c?.tokensAfter ? Math.round(c.tokensAfter / 1000) : null,
+        }
+        block = { text: formatCompactionText(compaction), isAction: true, isDone: true, compaction }
       }
       if (!block?.text) return
       block.id = item.itemId
@@ -467,21 +451,6 @@ async function refreshChat(s) {
     }
   }
 
-  if (s.optionsAt === 0 || now - s.optionsAt > 30000) {
-    s.optionsAt = now
-    const opts = await rpcCall('agentSession.options', { sessionId: s.id }).catch(() => null)
-    if (opts) {
-      const cmds = Array.isArray(opts.conversationCommands) ? opts.conversationCommands : []
-      const supportsCompact = cmds.includes('compact')
-      const supportsClear = cmds.includes('clear')
-      if (supportsCompact !== s.supportsCompact || supportsClear !== s.supportsClear) {
-        s.supportsCompact = supportsCompact
-        s.supportsClear = supportsClear
-        changed = true
-      }
-    }
-  }
-
   if (now - s.usageAt > 60000) {
     s.usageAt = now
     const acct = await rpcCall('agentSession.accountUsage', { sessionId: s.id }).catch(() => null)
@@ -490,6 +459,7 @@ async function refreshChat(s) {
       typeof acct?.rateLimits?.updatedAt === 'number' && Number.isFinite(acct.rateLimits.updatedAt)
         ? acct.rateLimits.updatedAt
         : now
+    if (weekly) s.weeklyRaw = { weekly, refAt }
     let proj = projectWeekly(weekly, refAt)
     // Optional fallback: if Orca has no reading during rate limiting, check the latest saved mod entry.
     if (!proj && s.agent === 'claude' && sessions.size > 0) {
@@ -512,24 +482,48 @@ async function refreshChat(s) {
   if (changed) s.rev = rev
 }
 
-function clean() {
-  if (!modDirAvailable()) return
-  try {
-    for (const name of readdirSync(modDir)) {
-      if (!name.endsWith('.json') && !name.endsWith('.compact')) continue
-      const path = join(modDir, name)
-      if (Date.now() - statSync(path).mtimeMs > 3 * DAY) unlinkSync(path)
-    }
-  } catch {
-    // Nothing to clean.
-  }
-}
-
 export default async function activate(orca) {
+  let shown = ''
+
+  function applyLocale(setting) {
+    const next = createTranslator(setting)
+    if (next.locale === i18n.locale) return false
+    i18n = next
+    shown = ''
+    for (const s of chats.values()) {
+      const rev = Math.max(Date.now(), s.rev + 1)
+      let changed = false
+      for (const b of s.blocks) {
+        if (!b.compaction) continue
+        const nextText = formatCompactionText(b.compaction)
+        if (b.text !== nextText) {
+          b.text = nextText
+          b.r = rev
+          changed = true
+        }
+      }
+      if (s.weeklyRaw) {
+        const proj = projectWeekly(s.weeklyRaw.weekly, s.weeklyRaw.refAt)
+        if (proj && (proj.week !== s.usage.week || proj.ends !== s.usage.ends)) {
+          const { week: _w, ends: _e, ...rest } = s.usage
+          if (proj.week !== undefined) rest.week = proj.week
+          if (proj.ends !== undefined) rest.ends = proj.ends
+          s.usage = rest
+          changed = true
+        }
+      } else if (s.usage.ends) {
+        s.usageAt = 0
+      }
+      if (changed) s.rev = rev
+    }
+    return true
+  }
+
   async function loadSettings() {
     if (!orca.settings?.get) return
     try {
       const raw = await orca.settings.get()
+      applyLocale(raw?.language)
       const next = resolveModDir(raw?.externalModDir)
       if (next !== modDir) {
         modDir = next
@@ -541,7 +535,6 @@ export default async function activate(orca) {
   }
 
   await loadSettings()
-  clean()
 
   // Event-driven wakeup for active long-poll `wait` handlers.
   const waiters = new Set()
@@ -684,146 +677,6 @@ export default async function activate(orca) {
   let manualPick = null // { forTabKey, sid }
   let lastActiveTabKey = ''
 
-  function canCompactSession(s) {
-    if (!s) return false
-    if (!s.isOrcaChat) return modDirAvailable() && /^[0-9a-f-]{36}$/.test(String(s.id))
-    if (s.supportsCompact === true) return true
-    return s.agent === 'claude' && !!s.claudeSid && sessions.has(s.claudeSid) && modDirAvailable()
-  }
-
-  function canClearSession(s) {
-    if (!s) return false
-    return !!s.isOrcaChat && s.supportsClear === true
-  }
-
-  async function clearSession(s) {
-    if (!s) return { isAsked: false, error: 'No active chat.' }
-    if (!s.isOrcaChat) {
-      return { isAsked: false, error: 'Clear is only available in native Orca chats.' }
-    }
-    if (s.supportsClear === null) {
-      const opts = await rpcCall('agentSession.options', { sessionId: s.id }).catch(() => null)
-      if (opts) {
-        const cmds = Array.isArray(opts.conversationCommands) ? opts.conversationCommands : []
-        s.supportsClear = cmds.includes('clear')
-        s.supportsCompact = cmds.includes('compact')
-        s.optionsAt = Date.now()
-      }
-    }
-    if (!s.supportsClear) {
-      return { isAsked: false, error: 'This chat does not support /clear.' }
-    }
-    try {
-      const hist = await rpcCall('agentSession.history', { sessionId: s.id, direction: 'tail', limit: 1 })
-      const page = hist?.page
-      const fence = page?.fence ?? s.fence ?? null
-      if (fence !== null) s.fence = fence
-      const fields = { command: 'clear' }
-      const payload = {
-        envelope: {
-          sessionId: s.id,
-          clientOperationId: `${Date.now()}-${randomUUID().replace(/-/g, '')}`,
-          expectedRuntimeFence: fence,
-          payloadFingerprint: conversationCommandFingerprint(s.id, fields),
-        },
-        ...fields,
-      }
-      const res = await rpcCall('agentSession.conversationCommand', payload, { timeoutMs: 195000 })
-      if (res?.ok) {
-        const err = res.value?.error
-        if (!err) {
-          if (typeof res.fence === 'number') s.fence = res.fence
-          s.fetchedAt = 0
-          wake()
-          return { isAsked: true }
-        }
-        orca.log(`clear value error (${s.agent}): ${err}`)
-        return { isAsked: false, error: err }
-      }
-      const reason = res?.refusal?.message || res?.refusal?.code || 'clear_refused'
-      orca.log(`clear refused (${s.agent}): ${reason}`)
-      return { isAsked: false, error: reason }
-    } catch (error) {
-      const msg = error?.message ?? String(error)
-      orca.log(`clear rpc error (${s.agent}): ${msg}`)
-      return { isAsked: false, error: msg }
-    }
-  }
-
-  async function compactSession(s) {
-    if (!s) return { isAsked: false, error: 'No active chat.' }
-    if (!s.isOrcaChat) {
-      if (!/^[0-9a-f-]{36}$/.test(String(s.id ?? ''))) {
-        return { isAsked: false, error: 'Invalid session ID.' }
-      }
-      if (!modDirAvailable()) {
-        return { isAsked: false, error: 'External mod directory is not available.' }
-      }
-      writeFileSync(join(modDir, `${s.id}.json.compact`), '')
-      return { isAsked: true }
-    }
-
-    if (s.supportsCompact === null) {
-      const opts = await rpcCall('agentSession.options', { sessionId: s.id }).catch(() => null)
-      if (opts) {
-        s.supportsCompact = Array.isArray(opts.conversationCommands) && opts.conversationCommands.includes('compact')
-        s.optionsAt = Date.now()
-      }
-    }
-
-    const hasClaudeBridge =
-      s.agent === 'claude' &&
-      !!s.claudeSid &&
-      sessions.has(s.claudeSid) &&
-      modDirAvailable() &&
-      /^[0-9a-f-]{36}$/.test(String(s.claudeSid))
-
-    if (s.supportsCompact) {
-      try {
-        const hist = await rpcCall('agentSession.history', { sessionId: s.id, direction: 'tail', limit: 1 })
-        const page = hist?.page
-        const fence = page?.fence ?? s.fence ?? null
-        if (fence !== null) s.fence = fence
-        const fields = page?.working ? { command: 'compact', delivery: 'queue-if-active' } : { command: 'compact' }
-        const payload = {
-          envelope: {
-            sessionId: s.id,
-            clientOperationId: `${Date.now()}-${randomUUID().replace(/-/g, '')}`,
-            expectedRuntimeFence: fence,
-            payloadFingerprint: conversationCommandFingerprint(s.id, fields),
-          },
-          ...fields,
-        }
-        const res = await rpcCall('agentSession.conversationCommand', payload, { timeoutMs: 195000 })
-        if (res?.ok) {
-          const err = res.value?.error
-          if (!err) {
-            s.fetchedAt = 0
-            wake()
-            return { isAsked: true, queued: !!res.value?.queued }
-          }
-          orca.log(`compact value error (${s.agent}): ${err}`)
-          if (!hasClaudeBridge) return { isAsked: false, error: err }
-        } else {
-          const reason = res?.refusal?.message || res?.refusal?.code || 'compact_refused'
-          orca.log(`compact refused (${s.agent}): ${reason}`)
-          if (!hasClaudeBridge) return { isAsked: false, error: reason }
-        }
-      } catch (error) {
-        const msg = error?.message ?? String(error)
-        orca.log(`compact rpc error (${s.agent}): ${msg}`)
-        if (!hasClaudeBridge) return { isAsked: false, error: msg }
-      }
-    }
-
-    if (hasClaudeBridge) {
-      writeFileSync(join(modDir, `${s.claudeSid}.json.compact`), '')
-      return { isAsked: true }
-    }
-
-    return { isAsked: false, error: 'This chat does not support compacting.' }
-  }
-
   async function pick() {
     scanModFiles()
     const ui = await getUiState()
@@ -841,9 +694,9 @@ export default async function activate(orca) {
           id: s.id,
           at: s.at,
           agent: 'claude',
-          label: (s.blocks.findLast((b) => b.isPrompt)?.text ?? 'Claude (terminal)').slice(0, 60),
+          label: (s.blocks.findLast((b) => b.isPrompt)?.text ?? t('claudeTerminal')).slice(0, 60),
         })),
-        emptyMsg: ui ? 'No reasoning yet.' : 'Waiting for Orca runtime...',
+        emptyMsg: ui ? t('emptyDefault') : t('emptyWaitingRuntime'),
       }
     }
 
@@ -895,7 +748,7 @@ export default async function activate(orca) {
 
     const allCandidates = [...workspaceChats, ...cliSessions]
     let current = null
-    let emptyMsg = 'No reasoning yet.'
+    let emptyMsg = t('emptyDefault')
 
     if (manualPick) {
       current = allCandidates.find((s) => s.id === manualPick.sid) ?? null
@@ -907,10 +760,10 @@ export default async function activate(orca) {
         current = chats.get(activeTab.sessionId) ?? upsertChatFromTab(activeTab, snap.worktree, cwd)
       } else if (activeTab?.type === 'terminal') {
         current = cliSessions[0] ?? null
-        if (!current) emptyMsg = 'No reasoning in this terminal.'
+        if (!current) emptyMsg = t('emptyTerminal')
       } else {
         current = null
-        emptyMsg = activeTab ? 'This tab is not an agent chat.' : 'No active chat.'
+        emptyMsg = activeTab ? t('emptyNotAgentTab') : t('emptyNoActiveChat')
       }
     }
 
@@ -920,7 +773,7 @@ export default async function activate(orca) {
         if (code !== 'agent_session_identity_required') orca.log(`chat: ${code}`)
       })
       if (current.blocks.length === 0) {
-        emptyMsg = current.clearKey ? 'Context cleared. No reasoning yet.' : 'No reasoning yet.'
+        emptyMsg = current.clearKey ? t('emptyContextCleared') : t('emptyDefault')
       }
     }
 
@@ -935,7 +788,9 @@ export default async function activate(orca) {
         id: s.id,
         at: s.at,
         agent: 'claude',
-        label: `Terminal · ${(s.blocks.findLast((b) => b.isPrompt)?.text ?? 'Claude').slice(0, 45)}`,
+        label: t('terminalPrefix', {
+          label: (s.blocks.findLast((b) => b.isPrompt)?.text ?? 'Claude').slice(0, 45),
+        }),
       })),
     ]
 
@@ -943,6 +798,7 @@ export default async function activate(orca) {
   }
 
   function answer(current, here, emptyMsg, input) {
+    const localePatch = input.locale !== i18n.locale ? { i18n: i18n.messages } : {}
     if (!current) {
       return {
         sid: null,
@@ -950,18 +806,18 @@ export default async function activate(orca) {
         epoch: 0,
         rev: 0,
         isFull: true,
-        canCompact: false,
-        canClear: false,
         emptyMsg,
         blocks: [],
         usage: {},
         sessions: here,
+        locale: i18n.locale,
+        ...localePatch,
       }
     }
     const isFull =
       input.sid !== current.id || (input.epoch !== undefined && input.epoch !== (current.epoch ?? 1))
     let blocks = (isFull ? current.blocks.slice(-200) : current.blocks.filter((b) => b.r > (input.rev ?? 0))).map(
-      ({ r, seq, ...b }) => b,
+      ({ r, seq, compaction, ...b }) => b,
     )
     // An answer holds at most 1 MiB: keep the newest that fit.
     while (blocks.length > 1 && JSON.stringify(blocks).length > 800000) {
@@ -975,12 +831,12 @@ export default async function activate(orca) {
       rev: current.rev,
       at: current.at,
       isFull,
-      canCompact: canCompactSession(current),
-      canClear: canClearSession(current),
       emptyMsg,
       blocks,
       usage: current.usage,
       sessions: here,
+      locale: i18n.locale,
+      ...localePatch,
     }
   }
 
@@ -1010,15 +866,12 @@ export default async function activate(orca) {
       const curEpoch = current?.epoch ?? 0
       const curRev = current?.rev ?? 0
       const sessionsKey = here.map((s) => `${s.id}:${s.agent || ''}:${s.label}`).join('|')
-      const curCanCompact = canCompactSession(current)
-      const curCanClear = canClearSession(current)
       const isBehind =
         curSid !== (req.sid ?? null) ||
+        (req.locale !== undefined && req.locale !== i18n.locale) ||
         (req.agent !== undefined && curAgent !== req.agent) ||
         (req.epoch !== undefined && curEpoch !== req.epoch) ||
         (current && curRev !== (req.rev ?? 0)) ||
-        (req.canCompact !== undefined && curCanCompact !== req.canCompact) ||
-        (req.canClear !== undefined && curCanClear !== req.canClear) ||
         (!current && req.emptyMsg !== undefined && emptyMsg !== req.emptyMsg) ||
         (req.sessionsKey !== undefined && sessionsKey !== req.sessionsKey)
       if (isBehind || Date.now() > until || signal?.aborted) {
@@ -1028,53 +881,32 @@ export default async function activate(orca) {
     }
   })
 
-  orca.panels.handle('compact', async (input) => {
-    const { current } = await pick()
-    const target =
-      (input?.sid && (chats.get(input.sid) ?? sessions.get(input.sid))) || current
-    return await compactSession(target)
-  })
-
-  orca.panels.handle('clear', async (input) => {
-    const { current } = await pick()
-    const target =
-      (input?.sid && (chats.get(input.sid) ?? sessions.get(input.sid))) || current
-    return await clearSession(target)
-  })
-
-  // Mirrors the active tab's usage & compact button in Orca's status bar.
-  let shown = ''
+  // Mirrors the active tab's usage in Orca's status bar.
   async function status() {
     const { current } = await pick()
     const u = current?.usage ?? {}
-    const head = u.ends ?? (u.week !== undefined ? `Usage ${u.week}%` : '')
+    const head = u.ends ?? (u.week !== undefined ? t('usagePct', { pct: u.week }) : '')
     const used = [
-      u.ctx !== undefined ? `Context ${u.ctx}%` : '',
+      u.ctx !== undefined ? t('contextPct', { pct: u.ctx }) : '',
       u.tokens !== undefined ? `${Math.round(u.tokens / 1000)}k` : '',
     ]
       .filter(Boolean)
       .join(' · ')
     const text = [head, used].filter(Boolean).join(' · ')
-    // From 200k tokens in use the context turns red: time to compact.
+    // From 200k tokens in use the context turns red as a reminder to compact.
     const tone = u.tokens >= 200000 ? 'danger' : 'neutral'
-    const compactable = canCompactSession(current)
-    const next = `${current?.id ?? ''}|${text}|${tone}|${compactable}`
+    const next = `${i18n.locale}|${current?.id ?? ''}|${text}|${tone}`
     if (next === shown) return
     shown = next
-    await orca.host.call('statusBar.update', { id: 'usage', text: text || 'No usage data', tone, visible: !!current })
-    await orca.host.call('statusBar.update', { id: 'compact', visible: compactable })
+    await orca.host.call('statusBar.update', {
+      id: 'usage',
+      text: text || t('noUsageData'),
+      tooltip: t('statusUsageTooltip'),
+      tone,
+      visible: !!current,
+    })
   }
   if (orca.host.has('statusBar.update')) {
     setInterval(() => void status().catch((error) => orca.log(`status: ${error?.code ?? error}`)), 1000)
   }
-
-  orca.commands.register('compact', async () => {
-    const { current } = await pick()
-    if (!current) return 'No active chat to compact here.'
-    const res = await compactSession(current)
-    if (res.isAsked) {
-      return res.queued ? 'Compaction queued for the end of this turn...' : 'Compacting chat...'
-    }
-    return res.error || 'This chat does not support compacting.'
-  })
 }

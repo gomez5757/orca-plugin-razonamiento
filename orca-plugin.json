@@ -5,8 +5,8 @@
   "id": "razonamiento",
   "publisher": "gomez5757",
   "name": "Reasoning Live",
-  "version": "1.0.0",
-  "description": "Shows live agent reasoning, session context, weekly usage pace, and quick compact action in Orca's right sidebar.",
+  "version": "1.1.0",
+  "description": "Read-only viewer for live agent reasoning, session context, and weekly usage pace in Orca's right sidebar.",
   "license": "MIT",
   "repository": "https://github.com/gomez5757/orca-plugin-razonamiento",
   "engines": {
@@ -23,32 +23,38 @@
         "entry": "panel.html"
       }
     ],
-    "commands": [
-      {
-        "id": "compact",
-        "title": "Reasoning: Compact active chat"
-      }
-    ],
     "statusBarItems": [
       {
         "id": "usage",
         "text": "Usage",
         "icon": "gauge",
         "tooltip": "Weekly usage pace and context for the active agent chat"
-      },
-      {
-        "id": "compact",
-        "text": "Compact",
-        "icon": "collapse",
-        "tooltip": "Compact the active agent chat",
-        "command": "compact"
       }
     ],
     "settings": [
       {
+        "key": "language",
+        "title": "Language",
+        "description": "Display language for the panel, status bar, and messages. Choose auto to follow the system locale (falls back to English).",
+        "type": "string",
+        "default": "auto",
+        "enum": [
+          "auto",
+          "en",
+          "zh-CN",
+          "es",
+          "ja",
+          "ko",
+          "pt-BR",
+          "de",
+          "fr",
+          "ru"
+        ]
+      },
+      {
         "key": "externalModDir",
         "title": "Optional external terminal mod directory",
-        "description": "Optional path to JSON session files emitted by an external Claude Code terminal mod. Leave empty to silently check ~/.claude/razonamiento-orca if present. Not required for native Orca sessions.",
+        "description": "Optional read-only path to JSON session files emitted by an external Claude Code terminal mod. Leave empty to disable external mod integration (default). No files are ever written or deleted. Not required for native Orca sessions.",
         "type": "string",
         "default": ""
       }
