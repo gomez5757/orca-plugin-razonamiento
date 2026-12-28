@@ -218,6 +218,8 @@ function upsertChatFromTab(tab, worktree, cwd) {
   const nextAgent = tab.agent || s.agent || ''
   if (nextAgent !== s.agent) {
     s.agent = nextAgent
+    s.contextFact = s.contextWindow = s.claudeSid = null
+    s.contextFloorAt = s.optionsAt = s.fetchedAt = 0
   }
   s.title = tab.title || s.title || 'Chat'
   s.worktree = worktree
@@ -255,45 +257,47 @@ function isCompactionItem(item) {
   return body?.kind === 'status' && body.presentation === 'compaction'
 }
 
-function extractContextUsage(items) {
-  let compactedTokens = null
-  for (let i = items.length - 1; i >= 0; i--) {
-    if (compactedTokens === null && isCompactionItem(items[i])) {
-      const after = items[i]?.body?.compaction?.tokensAfter
-      if (typeof after === 'number' && Number.isFinite(after) && after > 0) {
-        compactedTokens = after
-      }
-      continue
-    }
-    const cu = items[i]?.body?.contextUsage
-    const used = cu?.used
-    if (!used) continue
-    if (compactedTokens !== null) {
-      const win = cu.window?.tokens
-      const ctx = win ? Math.round((compactedTokens / win) * 100) : undefined
-      return { ctx, tokens: compactedTokens }
-    }
-    if (used.usedTokens !== undefined || used.percentage !== undefined) {
-      return { ctx: used.percentage, tokens: used.usedTokens }
-    }
-    if (used.usage) {
-      const u = used.usage
-      const tokens =
-        (u.inputTokens ?? 0) +
-        (u.cacheReadInputTokens ?? 0) +
-        (u.cacheCreationInputTokens ?? 0) +
-        (u.outputTokens ?? 0)
-      if (tokens > 0) {
-        const win = cu.window?.tokens
-        const ctx = win ? Math.round((tokens / win) * 100) : undefined
-        return { ctx, tokens }
-      }
+// Orca estimates usage from the input of the latest response, including cached input.
+function inputCount(u) {
+  return (u.inputTokens ?? 0) + (u.cacheReadInputTokens ?? 0) + (u.cacheCreationInputTokens ?? 0)
+}
+
+function extractContextUsage(items, s, current, reading) {
+  let floor = s.contextFloorAt || 0
+  let latest = s.contextFact
+  let win = s.contextWindow
+  function accept(cu, observedAt) {
+    if (!cu) return
+    const used = cu.used
+    // Orca may revise an old turn after compaction. Its position still precedes that boundary.
+    const at = used?.capturedAt ?? observedAt
+    const size = cu.window?.tokens ?? used?.windowTokens
+    const windowAt = cu.window?.capturedAt ?? at
+    if (size > 0 && windowAt >= (win?.at ?? 0)) win = { at: windowAt, size }
+    if (!used || at <= floor || (observedAt && observedAt <= floor) || at < (latest?.at ?? 0)) return
+    if (used.kind === 'unknown') latest = { at }
+    else if (used.usage) latest = { at, tokens: inputCount(used.usage) }
+    else if (used.usedTokens != null || used.percentage != null) {
+      latest = { at, tokens: used.usedTokens ?? undefined, ctx: used.percentage ?? undefined }
     }
   }
-  if (compactedTokens !== null) {
-    return { ctx: undefined, tokens: compactedTokens }
+  for (const item of items) {
+    if (isCompactionItem(item) && item.observedAt > floor) {
+      floor = item.observedAt
+      latest = null
+    }
+    accept(item.body?.contextUsage, item.observedAt || 0)
   }
-  return null
+  for (const fact of current) accept(fact, 0)
+  if (latest && latest.at <= floor) latest = null
+  s.contextFloorAt = floor
+  s.contextFact = latest
+  s.contextWindow = win
+  // The opt-in terminal reading must never persist after its source is disabled.
+  if (reading && reading.at > floor && reading.at > (latest?.at ?? 0)) latest = reading
+  const tokens = latest?.tokens
+  const ctx = latest?.ctx ?? (tokens && win?.size ? Math.round(tokens / win.size * 100) : undefined)
+  return { ctx, tokens }
 }
 
 function extractClaudeSid(items) {
@@ -337,8 +341,12 @@ async function refreshChat(s) {
     s.working = !!page?.working || s.working
 
     if (s.agent === 'claude' && modDirAvailable()) {
-      const claudeSid = extractClaudeSid(items)
-      if (claudeSid) s.claudeSid = claudeSid
+      const claudeSid = extractClaudeSid(items.filter(item => !item.agentId))
+      if (claudeSid && claudeSid !== s.claudeSid) {
+        s.claudeSid = claudeSid
+        s.contextFact = s.contextWindow = null
+        s.optionsAt = 0
+      }
     }
 
     let clearIdx = -1
@@ -359,6 +367,9 @@ async function refreshChat(s) {
     if (clearKey !== s.clearKey) {
       s.clearKey = clearKey
       s.clearedAt = clearedAt
+      s.contextFloorAt = Math.max(s.contextFloorAt || 0, clearedAt || items[clearIdx]?.observedAt || 0)
+      s.contextFact = s.contextWindow = null
+      s.optionsAt = 0
       s.blocks = []
       s.epoch += 1
       if (s.usage.ctx !== undefined || s.usage.tokens !== undefined) {
@@ -432,17 +443,19 @@ async function refreshChat(s) {
       s.blocks = rebuilt
     }
 
-    // Context usage from native agentSession.history; optional external mod fallback for Claude.
-    let ctxInfo = extractContextUsage(activeItems)
-    if (!ctxInfo && s.agent === 'claude' && s.claudeSid) {
-      const mod = sessions.get(s.claudeSid)
-      if (mod?.usage && (!s.clearedAt || mod.at >= s.clearedAt)) {
-        if (mod.usage.ctx !== undefined || mod.usage.tokens !== undefined) {
-          ctxInfo = { ctx: mod.usage.ctx, tokens: mod.usage.tokens }
-        }
-      }
+    const mod = s.agent === 'claude' && s.claudeSid && modDirAvailable() ? sessions.get(s.claudeSid) : null
+    const reading = mod?.usage && Number.isFinite(mod.at) && (mod.usage.ctx != null || mod.usage.tokens != null)
+      ? { ctx: mod.usage.ctx, tokens: mod.usage.tokens, at: mod.at } : null
+    let current
+    if (!s.optionsAt || now - s.optionsAt >= 30000) {
+      s.optionsAt = now
+      const opts = await rpcCall('agentSession.options', { sessionId: s.id }, { timeoutMs: 2000 }).catch(() => null)
+      current = opts?.contextUsage?.current
     }
-    if (ctxInfo && (ctxInfo.ctx !== s.usage.ctx || ctxInfo.tokens !== s.usage.tokens)) {
+    const turn = page.latestTurn?.turn?.contextUsage
+    const facts = current ? [current, turn] : [turn]
+    const ctxInfo = extractContextUsage(activeItems, s, facts, reading)
+    if (ctxInfo.ctx !== s.usage.ctx || ctxInfo.tokens !== s.usage.tokens) {
       const { ctx, tokens, ...usage } = s.usage
       if (ctxInfo.ctx !== undefined) usage.ctx = ctxInfo.ctx
       if (ctxInfo.tokens !== undefined) usage.tokens = ctxInfo.tokens
@@ -890,7 +903,7 @@ export default async function activate(orca) {
     const head = u.ends ?? (u.week !== undefined ? t('usagePct', { pct: u.week }) : '')
     const used = [
       u.ctx !== undefined ? t('contextPct', { pct: u.ctx }) : '',
-      u.tokens !== undefined ? `${Math.round(u.tokens / 1000)}k` : '',
+      u.tokens !== undefined ? `${Math.round(u.tokens / 100) / 10}k` : '',
     ]
       .filter(Boolean)
       .join(' · ')

@@ -34,6 +34,7 @@ This plugin runs with the `trusted-worker` profile and uses Orca's local runtime
 
 - Window/tab state (`window.list`, `session.tabs.listAll`)
 - Native session histories (`agentSession.history`), automatically skipping subagent items and displaying context-cleared and compaction history markers
+- Current context readings (`agentSession.options`). Estimates include cached input. After compaction, the meter waits for a new reading.
 - Account rate limits (`agentSession.accountUsage`)
 
 No mutating RPCs are called. Paths are resolved per operating system:

@@ -388,7 +388,8 @@
       function banner(usage, agent) {
         renderAgentIcon(agentLogoEl, agent)
         var head = usage.ends || (usage.week !== undefined ? t('usagePct', { pct: usage.week }) : '')
-        var used = usage.tokens !== undefined ? Math.round(usage.tokens / 1000) + 'k' : ''
+        var used = [usage.ctx !== undefined ? t('contextPct', { pct: usage.ctx }) : '',
+            usage.tokens !== undefined ? Math.round(usage.tokens / 100) / 10 + 'k' : ''].filter(Boolean).join(' · ')
         useEl.textContent = ''
         if (!head && !used) {
           useEl.textContent = t('noUsageDataYet')

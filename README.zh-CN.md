@@ -30,6 +30,7 @@
 
 - 窗口/标签页状态（`window.list`、`session.tabs.listAll`）
 - 原生会话历史（`agentSession.history`），自动跳过子智能体条目，并显示上下文清空与压缩历史标记
+- 当前上下文用量（`agentSession.options`）。估算包含缓存输入，压缩后等待新读数再显示。
 - 账户限额（`agentSession.accountUsage`）
 
 不调用任何会修改会话状态的 RPC。各操作系统下的数据目录解析路径：
