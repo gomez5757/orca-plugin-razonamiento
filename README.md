@@ -4,6 +4,10 @@
 
 A read-only Orca plugin that displays live agent reasoning, user prompts, tool actions, session context usage, and weekly usage pace in Orca's right sidebar and status bar.
 
+![Watch what your agent is thinking and doing, right in the sidebar.](assets/cover.png)
+
+**Watch what your agent is thinking and doing, right in the sidebar.**
+
 ## Preview
 
 ![Reasoning Live preview](assets/preview.png)
