@@ -525,6 +525,10 @@
       }
 
       async function loop() {
+        if (document.hidden) {
+          document.addEventListener('visibilitychange', loop, { once: true })
+          return
+        }
         try {
           var r = await orca.plugin.request(
             'wait',

@@ -5,7 +5,7 @@
   "id": "razonamiento",
   "publisher": "gomez5757",
   "name": "Reasoning Live",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Read-only viewer for live agent reasoning, session context, and weekly usage pace in Orca's right sidebar.",
   "license": "MIT",
   "repository": "https://github.com/gomez5757/orca-plugin-razonamiento",

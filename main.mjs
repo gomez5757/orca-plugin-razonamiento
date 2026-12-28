@@ -661,12 +661,14 @@ export default async function activate(orca) {
     return uiCache.pending
   }
 
+  let requestStatus = () => {}
   // Subscribe to workspace changes so switching workspaces wakes the panel instantly.
   if (orca.events?.on) {
     try {
       orca.events.on('workspace.changed', () => {
         invalidateUi()
         wake()
+        requestStatus()
       })
     } catch {
       // Optional optimization; polling still covers it.
@@ -685,7 +687,7 @@ export default async function activate(orca) {
       // Optional fallback if Orca runtime RPC is unavailable and external mod files exist.
       const hf = await readHostWorkspace()
       const here = [...sessions.values()]
-        .filter((s) => (hf.path ? norm(s.cwd) === hf.path : true) && Date.now() - s.at < 2 * DAY)
+        .filter((s) => (hf.path && norm(s.cwd) === hf.path) && Date.now() - s.at < 2 * DAY)
         .sort((a, b) => b.at - a.at)
       const current = (manualPick && here.find((s) => s.id === manualPick.sid)) ?? here[0] ?? null
       return {
@@ -897,7 +899,6 @@ export default async function activate(orca) {
     const tone = u.tokens >= 200000 ? 'danger' : 'neutral'
     const next = `${i18n.locale}|${current?.id ?? ''}|${text}|${tone}`
     if (next === shown) return
-    shown = next
     await orca.host.call('statusBar.update', {
       id: 'usage',
       text: text || t('noUsageData'),
@@ -905,8 +906,27 @@ export default async function activate(orca) {
       tone,
       visible: !!current,
     })
+    shown = next
   }
   if (orca.host.has('statusBar.update')) {
-    setInterval(() => void status().catch((error) => orca.log(`status: ${error?.code ?? error}`)), 1000)
+    let busy = false, again = false
+    requestStatus = () => {
+      if (busy) { again = true; return }
+      busy = true
+      status().catch(error => orca.log('status: ' + (error?.code ?? error))).finally(() => {
+        busy = false
+        if (again) { again = false; requestStatus() }
+      })
+    }
+    clearInterval(statusTimer)
+    statusTimer = setInterval(requestStatus, 3000)
+    requestStatus()
   }
+}
+
+let statusTimer
+export function deactivate() {
+  clearInterval(statusTimer)
+  chats.clear()
+  sessions.clear()
 }
